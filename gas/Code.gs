@@ -24,6 +24,7 @@
  *
  * 最初の管理者は、通常どおり登録 → usersシートのrole列を手動で "admin" に書き換える。
  * コードを更新したら「デプロイを管理」→ 既存のデプロイを編集 → 新しいバージョン（URLは変わりません）
+ * ※同じGASプロジェクトに古い Auth.gs が残っていても衝突しないよう、共通ヘルパーは vpm_ 接頭辞にしています。
  * ==================================================================
  */
 
@@ -35,6 +36,7 @@ const SHEET_SESSIONS = 'sessions';
 const SHEET_POSTS = 'posts';
 const SHEET_COMMENTS = 'comments';
 
+const SERVER_VERSION = 'v1.1.0 (2026-12-19)'; // 更新したら書き換える(ログイン画面に表示されます)
 const APP_NAME = 'MapTube';
 const APP_URL = 'https://kenken6291.github.io/video-pin-map/';
 
@@ -83,7 +85,7 @@ function setupProperties() {
  */
 function setupAuth() {
   ensureAuthColumns_();
-  getPepper_();
+  vpm_getPepper_();
   Logger.log('認証用の列とペッパーの準備ができました');
 }
 
@@ -202,10 +204,10 @@ function handleRegister_(body) {
   lock.waitLock(10000);
   try {
     const user = getUserByEmail_(email);
-    const unfinished = user && isTrue_(user.mustChangePassword) && !user.passwordHash; // 仮登録のまま
+    const unfinished = user && vpm_isTrue_(user.mustChangePassword) && !user.passwordHash; // 仮登録のまま
 
     if (!user || unfinished) {
-      const temp = generateTempPassword_();
+      const temp = vpm_generateTempPassword_();
       const tempSalt = Utilities.getUuid();
       const expires = new Date(Date.now() + TEMP_TTL_REGISTER_HOURS * 3600 * 1000);
       const tempFields = {
@@ -221,7 +223,7 @@ function handleRegister_(body) {
       } else {
         updateUserFields_(user.row, Object.assign({ nickname: nickname }, tempFields));
       }
-      if (!sendTempPasswordMail_(email, nickname, temp, expires, 'register')) {
+      if (!vpm_sendTempPasswordMail_(email, nickname, temp, expires, 'register')) {
         return errorOut_('MAIL_FAILED', 'メールを送信できませんでした。時間をおいてもう一度お試しください。');
       }
     } else {
@@ -263,7 +265,7 @@ function handleLogin_(body) {
     if (verifyPassword_(password, user.salt, user.passwordHash)) {
       ok = true;
     } else if (user.tempPasswordHash && verifyPassword_(password, user.tempSalt, user.tempPasswordHash)) {
-      if (toTime_(user.tempPasswordExpiresAt) > Date.now()) { ok = true; viaTemp = true; }
+      if (vpm_toTime_(user.tempPasswordExpiresAt) > Date.now()) { ok = true; viaTemp = true; }
       else tempExpired = true;
     }
   }
@@ -298,8 +300,8 @@ function handleLogin_(body) {
     if (Object.keys(updates).length) updateUserFields_(user.row, updates);
   }
 
-  const mustChange = viaTemp || isTrue_(user.mustChangePassword);
-  const token = createSession_(email, mustChange);
+  const mustChange = viaTemp || vpm_isTrue_(user.mustChangePassword);
+  const token = vpm_createSession_(email, mustChange);
 
   return jsonOutput({
     status: 'ok',
@@ -370,10 +372,10 @@ function handleForgotPassword_(body) {
   try {
     const user = getUserByEmail_(email);
     if (!user) return generic;
-    const last = toTime_(user.lastResetAt);
+    const last = vpm_toTime_(user.lastResetAt);
     if (last && Date.now() - last < RESET_COOLDOWN_SEC * 1000) return generic;
 
-    const temp = generateTempPassword_();
+    const temp = vpm_generateTempPassword_();
     const tempSalt = Utilities.getUuid();
     const expires = new Date(Date.now() + TEMP_TTL_RESET_HOURS * 3600 * 1000);
     updateUserFields_(user.row, {
@@ -387,7 +389,7 @@ function handleForgotPassword_(body) {
     lock.releaseLock();
   }
 
-  if (issued) sendTempPasswordMail_(email, issued.nickname, issued.temp, issued.expires, 'reset');
+  if (issued) vpm_sendTempPasswordMail_(email, issued.nickname, issued.temp, issued.expires, 'reset');
   return generic;
 }
 
@@ -404,7 +406,7 @@ function handleChangePassword_(body) {
   if (body.newPasswordConfirm !== undefined && String(body.newPasswordConfirm) !== newPassword) {
     return errorOut_('PASSWORD_MISMATCH', '新しいパスワードと確認用が一致しません。');
   }
-  const policyErr = passwordPolicyError_(newPassword);
+  const policyErr = vpm_passwordPolicyError_(newPassword);
   if (policyErr) return errorOut_('WEAK_PASSWORD', policyErr);
   if (newPassword === oldPassword) return errorOut_('SAME_PASSWORD', '今のパスワードとは違うパスワードにしてください。');
 
@@ -414,7 +416,7 @@ function handleChangePassword_(body) {
 
   const okOld =
     verifyPassword_(oldPassword, user.salt, user.passwordHash) ||
-    (!!user.tempPasswordHash && toTime_(user.tempPasswordExpiresAt) > Date.now() &&
+    (!!user.tempPasswordHash && vpm_toTime_(user.tempPasswordExpiresAt) > Date.now() &&
      verifyPassword_(oldPassword, user.tempSalt, user.tempPasswordHash));
   if (!okOld) {
     return errorOut_('WRONG_PASSWORD', session.mustChange
@@ -431,7 +433,7 @@ function handleChangePassword_(body) {
 
   // パスワード変更時は既存の全セッションを無効化(他の端末は再ログインが必要)し、この端末には新しいセッションを発行
   invalidateAllSessions_(session.email);
-  const token = createSession_(session.email, false);
+  const token = vpm_createSession_(session.email, false);
 
   return jsonOutput({
     status: 'ok',
@@ -780,13 +782,13 @@ function handleDeleteComment_(body) {
  * 戻り値: { session } または { error: レスポンス }
  */
 function checkSession_(token, allowMustChange) {
-  const s = getSession_(token);
+  const s = vpm_getSession_(token);
   if (!s) return { error: errorOut_('SESSION_EXPIRED', MSG_SESSION) };
   if (s.mustChange && !allowMustChange) return { error: errorOut_('PASSWORD_CHANGE_REQUIRED', MSG_NEED_PW) };
   return { session: s };
 }
 
-function createSession_(email, mustChange) {
+function vpm_createSession_(email, mustChange) {
   const token = randomHex_(32);
   appendByHeader_(getSheet_(SHEET_SESSIONS), {
     token: token,
@@ -798,7 +800,7 @@ function createSession_(email, mustChange) {
 }
 
 /** 有効なら {email, role, mustChange} を返す。無効ならnull */
-function getSession_(token) {
+function vpm_getSession_(token) {
   if (!token || typeof token !== 'string') return null;
   const sheet = getSheet_(SHEET_SESSIONS);
   const values = sheet.getDataRange().getValues();
@@ -814,7 +816,7 @@ function getSession_(token) {
       return {
         email: user.email,
         role: user.role,
-        mustChange: idx.mustChange !== -1 && isTrue_(values[i][idx.mustChange])
+        mustChange: idx.mustChange !== -1 && vpm_isTrue_(values[i][idx.mustChange])
       };
     }
   }
@@ -925,7 +927,7 @@ function ensureColumns_(sheetName, names) {
 /* ============================================================
  * パスワード
  * ============================================================ */
-function getPepper_() {
+function vpm_getPepper_() {
   let pepper = PROPS.getProperty('AUTH_PEPPER');
   if (!pepper) {
     pepper = randomHex_(32);
@@ -938,7 +940,7 @@ function getPepper_() {
 function hashPasswordV2_(password, salt) {
   const SHA = Utilities.DigestAlgorithm.SHA_256;
   const saltBytes = Utilities.newBlob(String(salt)).getBytes();
-  let d = Utilities.computeDigest(SHA, salt + '\u0000' + password + '\u0000' + getPepper_(), Utilities.Charset.UTF_8);
+  let d = Utilities.computeDigest(SHA, salt + '\u0000' + password + '\u0000' + vpm_getPepper_(), Utilities.Charset.UTF_8);
   for (let i = 1; i < HASH_ITERATIONS; i++) {
     d = Utilities.computeDigest(SHA, d.concat(saltBytes));
   }
@@ -956,18 +958,18 @@ function verifyPassword_(password, salt, stored) {
   salt = String(salt || '');
   if (!stored || !salt) return false;
   const calc = stored.indexOf('h1$') === 0 ? hashPasswordV2_(password, salt) : hashPasswordLegacy_(password, salt);
-  return safeEqual_(calc, stored);
+  return vpm_safeEqual_(calc, stored);
 }
 
 /** 比較時間を一定にしてタイミング攻撃を防ぐ */
-function safeEqual_(a, b) {
+function vpm_safeEqual_(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
 
-function passwordPolicyError_(pw) {
+function vpm_passwordPolicyError_(pw) {
   if (pw.length < PW_MIN) return 'パスワードは' + PW_MIN + '文字以上にしてください。';
   if (pw.length > PW_MAX) return 'パスワードは' + PW_MAX + '文字以内にしてください。';
   if (/\s/.test(pw)) return 'パスワードにスペースは使えません。';
@@ -975,7 +977,7 @@ function passwordPolicyError_(pw) {
   return '';
 }
 
-function randomBytes_(n) {
+function vpm_randomBytes_(n) {
   const out = [];
   while (out.length < n) {
     const d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid());
@@ -985,14 +987,14 @@ function randomBytes_(n) {
 }
 
 function randomHex_(n) {
-  return randomBytes_(n).map(b => ('0' + b.toString(16)).slice(-2)).join('');
+  return vpm_randomBytes_(n).map(b => ('0' + b.toString(16)).slice(-2)).join('');
 }
 
 /** 仮パスワード：紛らわしい文字(0/O, 1/l/I)を除いた英数字10桁。英字と数字を必ず含む */
-function generateTempPassword_() {
+function vpm_generateTempPassword_() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
   for (;;) {
-    const bytes = randomBytes_(10);
+    const bytes = vpm_randomBytes_(10);
     let pw = '';
     for (let i = 0; i < 10; i++) pw += chars.charAt(bytes[i] % chars.length);
     if (/[A-Za-z]/.test(pw) && /[0-9]/.test(pw)) return pw;
@@ -1002,7 +1004,7 @@ function generateTempPassword_() {
 /* ============================================================
  * メール
  * ============================================================ */
-function sendTempPasswordMail_(email, nickname, temp, expires, kind) {
+function vpm_sendTempPasswordMail_(email, nickname, temp, expires, kind) {
   const isReg = kind === 'register';
   const subject = '【' + APP_NAME + '】' + (isReg ? '仮パスワードのお知らせ' : 'パスワード再設定用の仮パスワード');
   const body =
@@ -1067,6 +1069,7 @@ function appendByHeader_(sheet, obj) {
 }
 
 function jsonOutput(obj) {
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) obj.serverVersion = SERVER_VERSION;
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -1074,11 +1077,11 @@ function errorOut_(code, message) {
   return jsonOutput({ status: 'error', code: code, message: message });
 }
 
-function isTrue_(v) {
+function vpm_isTrue_(v) {
   return v === true || String(v).toUpperCase() === 'TRUE';
 }
 
-function toTime_(v) {
+function vpm_toTime_(v) {
   if (!v) return 0;
   const t = v instanceof Date ? v.getTime() : new Date(v).getTime();
   return isNaN(t) ? 0 : t;

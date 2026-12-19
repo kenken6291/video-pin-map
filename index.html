@@ -109,6 +109,7 @@
   .modal-actions{margin-top:16px;}
   .modal-actions .primary{width:100%; padding:12px; font-size:15px;}
   .modal-links{display:flex; flex-direction:column; align-items:flex-start; margin-top:8px;}
+  .app-version{margin:10px 0 0; text-align:right; font-size:11px; color:#999; letter-spacing:.02em;}
   .modal-switch{font-size:13px; color:var(--accent); background:none; border:none; cursor:pointer; text-decoration:underline; padding:8px 0;}
   .modal-msg{font-size:13px; line-height:1.6; margin-top:10px;}
   .modal-msg:empty{display:none;}
@@ -228,6 +229,7 @@
       <button type="button" class="modal-switch" onclick="showForgot()">パスワードをお忘れの方はこちら</button>
       <button type="button" class="modal-switch" onclick="showRegister()">新規登録はこちら</button>
     </div>
+    <p class="app-version" id="loginVersion"></p>
   </div>
 </div>
 
@@ -343,6 +345,17 @@
 /* ==============================
    設定
    ============================== */
+const APP_VERSION = 'v1.1.0 (2026-12-19)'; // 画面の版。更新したらここを書き換える
+let serverVersion = '';                       // GASから返る版(新しいデプロイが反映されたかの確認用)
+function renderVersion() {
+  const el = document.getElementById('loginVersion');
+  if (el) el.textContent = 'MapTube ' + APP_VERSION + ' / サーバー ' + (serverVersion || '確認中…');
+}
+function noteServerVersion(data) {
+  if (!data) return;
+  const v = data.serverVersion || '旧版(未更新)'; // 版を返さない=新しいCode.gsがまだデプロイされていない
+  if (v !== serverVersion) { serverVersion = v; renderVersion(); }
+}
 const API_URL = 'https://script.google.com/macros/s/AKfycbyc1y8KtB7EO3H37HLBsMZHB7Foie6qEzyTdSyQO50PI999Za68pEOC62o47ar880nG/exec'; // デプロイ後のURLに置き換える
 
 /* ==============================
@@ -390,6 +403,7 @@ async function api(action, payload, timeoutMs = 45000) {
       console.error('APIレスポンスの解析に失敗しました', text);
       return { status: 'error', code: 'BAD_RESPONSE', message: 'サーバーの応答が不正でした。時間をおいて再度お試しください。' };
     }
+    noteServerVersion(data);
     handleAuthCodes_(data, action);
     return data;
   } catch (err) {
@@ -1045,6 +1059,7 @@ async function loadPins() {
   try {
     const res = await fetch(API_URL, { method: 'GET' });
     const data = await res.json();
+    noteServerVersion(data);
     if (data.status !== 'ok') return;
 
     // 既存マーカーをクリア(ログイン状態変化で編集ボタン表示を切替えるため再描画)
@@ -1304,6 +1319,7 @@ form.addEventListener('submit', async (e) => {
 bindModalEvents_();
 renderAuthArea();
 loadPins();
+renderVersion();
 verifySession_();
 </script>
 </body>
